@@ -25,6 +25,7 @@ target_link_libraries(kallisto kallisto_core pthread ${CMAKE_CURRENT_SOURCE_DIR}
 else()
 target_link_libraries(kallisto kallisto_core pthread ${install_dir}/build/src/libbifrost.a -DMAX_KMER_SIZE=${MAX_KMER_SIZE})
 endif(USE_BAM)
+add_dependencies(kallisto bifrost)
 
 if(LINK MATCHES static)
     set(BUILD_SHARED_LIBS OFF)
