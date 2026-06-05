@@ -108,258 +108,110 @@ struct EMAlgorithm {
     }
 
     int i;
-    if (!opt.long_read || (opt.long_read && opt.platform == "ONT")){
+    bool is_ont = opt.long_read && opt.platform == "ONT";
+    std::vector<uint32_t> trs_heap;
+    trs_heap.reserve(256);
+    uint32_t trs_buffer[128];
+
     for (i = 0; i < n_iter; ++i) {
-      if (recomputeEffLen && (i == min_rounds || i == min_rounds + 500)) {
-        eff_lens_ = update_eff_lens(all_fl_means, tc_, index_, alpha_, eff_lens_, post_bias_, opt);
-        weight_map_ = calc_weights(tc_.counts, ecmapinv_, eff_lens_);
+      // Update effective lengths and weights at specified intervals
+      if (recomputeEffLen) {
+        if (i == min_rounds || i == min_rounds + 500) {
+          eff_lens_ = update_eff_lens(all_fl_means, tc_, index_, alpha_, eff_lens_, post_bias_, opt);
+          weight_map_ = calc_weights(tc_.counts, ecmapinv_, eff_lens_);
+        } else if (opt.long_read && !is_ont && i > min_rounds && i % min_rounds == 0) {
+          weight_map_ = calc_weights(tc_.counts, ecmapinv_, eff_lens_);
+        }
       }
 
-
+      // Process single-transcript equivalence classes
       for (const auto& it : ecmapinv_) {
         if (it.first.cardinality() == 1) {
           next_alpha[it.first.maximum()] = counts_[it.second];
         }
       }
 
+      // Process multi-transcript equivalence classes
       for (const auto& it : ecmapinv_) {
-        if (it.first.cardinality() == 1) { // Individual transcript
+        auto numEC = it.first.cardinality();
+        if (numEC == 1) {
           continue;
         }
 
-        denom = 0.0;
-
-        if (counts_[it.second] == 0) {
+        auto count = counts_[it.second];
+        if (count == 0.0) {
           continue;
         }
 
-        // first, compute the denominator: a normalizer
-        // iterate over targets in EC map
         auto& wv = weight_map_[it.second];
+        auto& r = it.first;
 
-        // everything in ecmap should be in weight_map
-        //assert( w_search != weight_map_.end() );
-        //assert( w_search->second.size() == ec_kv.second.size() );
+        uint32_t* trs;
+        if (numEC <= 128) {
+          trs = trs_buffer;
+        } else {
+          if (trs_heap.size() < numEC) {
+            trs_heap.resize(numEC);
+          }
+          trs = trs_heap.data();
+        }
 
-        // wv is weights vector
-        // trs is a vector of transcript ids
-
-        auto& r = it.first; //ecmap_.find(ec)->second;
-        auto numEC = r.cardinality();
-        uint32_t* trs = new uint32_t[numEC];
         r.toUint32Array(trs);
 
-        for (auto t_it = 0; t_it < numEC; ++t_it) {
+        // Compute denominator
+        denom = 0.0;
+        for (uint32_t t_it = 0; t_it < numEC; ++t_it) {
           denom += alpha_[trs[t_it]] * wv[t_it];
         }
 
-        if (denom < TOLERANCE) {
-          continue;
+        if (denom >= TOLERANCE) {
+          // Compute the update step
+          double countNorm = count / denom;
+          for (uint32_t t_it = 0; t_it < numEC; ++t_it) {
+            next_alpha[trs[t_it]] += wv[t_it] * alpha_[trs[t_it]] * countNorm;
+          }
         }
-
-        // compute the update step
-        auto countNorm = counts_[it.second] / denom;
-        for (auto t_it = 0; t_it < numEC; ++t_it) {
-          next_alpha[trs[t_it]] += (wv[t_it] * alpha_[trs[t_it]]) * countNorm;
-        }
-
-        delete[] trs;
-        trs = nullptr;
-
       }
 
-      // TODO: check for relative difference for convergence in EM
-
-      bool stopEM = false; //!finalRound && (i >= min_rounds); // false initially
-      //double maxChange = 0.0;
+      // Update alpha and check for convergence
       int chcount = 0;
-      for (int ec = 0; ec < num_trans_; ec++) {
-        if (next_alpha[ec] > alpha_change_limit && (std::fabs(next_alpha[ec] - alpha_[ec]) / next_alpha[ec]) > alpha_change) {
-          chcount++;
+      for (int ec = 0; ec < num_trans_; ++ec) {
+        double next_val = next_alpha[ec];
+        double curr_val = alpha_[ec];
+
+        if (next_val > alpha_change_limit) {
+          if ((std::fabs(next_val - curr_val) / next_val) > alpha_change) {
+            ++chcount;
+          }
         }
 
-        //if (stopEM && next_alpha[ec] >= alpha_limit) {
-
-          /* double reldiff = abs(next_alpha[ec]-alpha_[ec]) / next_alpha[ec];
-          if (reldiff >= alpha_change) {
-            stopEM = false;
-            }*/
-        //}
-
-        /*
-        if (next_alpha[ec] > alpha_limit) {
-          maxChange = std::max(maxChange,std::fabs(next_alpha[ec]-alpha_[ec]) / next_alpha[ec]);
-        }
-        */
-        // reassign alpha_ to next_alpha
-        alpha_[ec] = next_alpha[ec];
-
-        // clear all next_alpha values 0 for next iteration
+        alpha_[ec] = next_val;
         next_alpha[ec] = 0.0;
       }
 
-      //std::cout << chcount << std::endl;
-      if (chcount == 0 && i > min_rounds) {
-
-        stopEM=true;
-      }
+      // Check convergence
+      bool stopEM = (chcount == 0 && i > min_rounds);
 
       if (finalRound) {
         break;
       }
 
-      // std::cout << maxChange << std::endl;
       if (stopEM) {
         finalRound = true;
-        alpha_before_zeroes_.resize( alpha_.size() );
-        for (int ec = 0; ec < num_trans_; ec++) {
+        alpha_before_zeroes_.resize(alpha_.size());
+        for (int ec = 0; ec < num_trans_; ++ec) {
           alpha_before_zeroes_[ec] = alpha_[ec];
-          if (alpha_[ec] < alpha_limit/10.0) {
+          if (alpha_[ec] < alpha_limit / 10.0) {
             alpha_[ec] = 0.0;
           }
         }
       }
-
-    }
-    } else {
-      for (i = 0; i < n_iter; ++i) {
-      if (recomputeEffLen && (i == min_rounds || i == min_rounds + 500) && !opt.long_read) {
-        eff_lens_ = update_eff_lens(all_fl_means, tc_, index_, alpha_, eff_lens_, post_bias_, opt);
-        weight_map_ = calc_weights (tc_.counts, index_.ecmapinv, eff_lens_);
-      }
-      
-      if (recomputeEffLen && (i == min_rounds || i % min_rounds == 0) && opt.long_read) {
-        weight_map_ = calc_weights (tc_.counts, index_.ecmapinv, eff_lens_);
-      }
-
-
-      /*** should this go after main loop? 
-      for (const auto& it : ecmapinv_) {
-        if (it.first.cardinality() == 1) {
-          next_alpha[it.first.maximum()] = counts_[it.second];
-          //std::cerr << "cardinality 1 : " << it.first.maximum() << " it.second: " << it.second << " counts_[it.second]: " << counts_[it.second] << std::endl; std::cerr.flush(); 
-        }
-      }
-      ***/
-
-      for (const auto& it : ecmapinv_) {
-        if (it.first.cardinality() == 1) { // Individual transcript
-          //std::cerr << "Should always enter here with toy error free simulation" << std::endl; std::cerr.flush(); 
-          continue;
-        }
-
-        denom = 0.0;
-
-        if (counts_[it.second] == 0) {
-          continue;
-        }
-
-        // first, compute the denominator: a normalizer
-        // iterate over targets in EC map
-        auto& wv = weight_map_[it.second];
-
-        // everything in ecmap should be in weight_map
-        //assert( w_search != weight_map_.end() );
-        //assert( w_search->second.size() == ec_kv.second.size() );
-
-        // wv is weights vector
-        // trs is a vector of transcript ids
-
-        auto& r = it.first; //ecmap_.find(ec)->second;
-        auto numEC = r.cardinality();
-        uint32_t* trs = new uint32_t[numEC];
-        r.toUint32Array(trs);
-
-        for (auto t_it = 0; t_it < numEC; ++t_it) {
-          denom += alpha_[trs[t_it]] * wv[t_it];
-        }
-
-        if (denom < TOLERANCE) {
-          continue;
-        }
-
-        // compute the update step
-        auto countNorm = counts_[it.second] / denom;
-        
-        //std::cerr << "countNorm: " << countNorm << std::endl; std::cerr.flush();
-        //std::cerr <<"numEC is " << numEC << std::endl; std::cerr.flush(); 
-        for (auto t_it = 0; t_it < numEC; ++t_it) {
-          //std::cerr <<"t_it is: " << t_it << ", alpha is: " << alpha_[trs[t_it]] << " wv[t_it] is: " << wv[t_it] << " trs[t_it] is:" << trs[t_it] << std::endl; std::cerr.flush(); 
-          next_alpha[trs[t_it]] += (wv[t_it] * alpha_[trs[t_it]]) * countNorm;
-        }
-
-        delete[] trs;
-        trs = nullptr;
-
-      }
-
-      // TODO: check for relative difference for convergence in EM
-
-      bool stopEM = false; //!finalRound && (i >= min_rounds); // false initially
-      //double maxChange = 0.0;
-      int chcount = 0;
-      for (int ec = 0; ec < num_trans_; ec++) {
-        if (next_alpha[ec] > alpha_change_limit && (std::fabs(next_alpha[ec] - alpha_[ec]) / next_alpha[ec]) > alpha_change) {
-          chcount++;
-        }
-
-        //if (stopEM && next_alpha[ec] >= alpha_limit) {
-
-          /* double reldiff = abs(next_alpha[ec]-alpha_[ec]) / next_alpha[ec];
-          if (reldiff >= alpha_change) {
-            stopEM = false;
-            }*/
-        //}
-
-        /*
-        if (next_alpha[ec] > alpha_limit) {
-          maxChange = std::max(maxChange,std::fabs(next_alpha[ec]-alpha_[ec]) / next_alpha[ec]);
-        }
-        */
-        // reassign alpha_ to next_alpha
-        alpha_[ec] = next_alpha[ec];
-
-        // clear all next_alpha values 0 for next iteration
-        next_alpha[ec] = 0.0;
-      }
-
-      //std::cout << chcount << std::endl;
-      if (chcount == 0 && i > min_rounds) {
-
-        stopEM=true;
-      }
-
-      if (finalRound) {
-        break;
-      }
-
-      // std::cout << maxChange << std::endl;
-      if (stopEM) {
-        finalRound = true;
-        alpha_before_zeroes_.resize( alpha_.size() );
-        for (int ec = 0; ec < num_trans_; ec++) {
-          alpha_before_zeroes_[ec] = alpha_[ec];
-          if (alpha_[ec] < alpha_limit/10.0) {
-            alpha_[ec] = 0.0;
-          }
-        }
-      }
-
-    }
-
-    //TRYING PLACING HERE INSTEAD 
-    for (const auto& it : ecmapinv_) {
-      if (it.first.cardinality() == 1) {
-        alpha_[it.first.maximum()] += counts_[it.second];
-        //std::cerr << "cardinality 1 : " << it.first.maximum() << " it.second: " << it.second << " counts_[it.second]: " << counts_[it.second] << std::endl; std::cerr.flush(); 
-      }
-    }
     }
 
     // ran for the maximum number of iterations
     if (n_iter == i) {
-      alpha_before_zeroes_.resize( alpha_.size() );
-      for (int ec = 0; ec < num_trans_; ec++) {
+      alpha_before_zeroes_.resize(alpha_.size());
+      for (int ec = 0; ec < num_trans_; ++ec) {
         alpha_before_zeroes_[ec] = alpha_[ec];
       }
     }

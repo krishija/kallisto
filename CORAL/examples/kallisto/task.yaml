@@ -1,0 +1,36 @@
+task:
+  name: kallisto-evolution
+  description: |
+    You are optimizing kallisto for faster end-to-end RNA-seq quantification on the
+    full ERR188140 paired-end benchmark (kallisto_data/) without changing output.
+
+    Honest baseline: median of 3 isolated runs with explicit `-t 4` (see grader args).
+    Correctness floor: Pearson r >= 0.99 on TPM vs baseline_output/abundance.tsv.
+    Score > 1.0 means faster than baseline.
+
+    Full system prompt: CORAL/examples/kallisto/system_prompt.txt
+
+grader:
+  timeout: 7200
+  direction: maximize
+  args:
+    reference_root: "/Users/kjaladi/Desktop/kallisto_krishi"
+    task_dir: "/Users/kjaladi/Desktop/CORAL/examples/kallisto"
+    baseline_runtime_seconds: 95.90
+
+agents:
+  count: 1
+  runtime: claude_code
+  model: claude-haiku-4-5-20251001
+  max_turns: 25
+
+workspace:
+  results_dir: "./results"
+  repo_path: "/Users/kjaladi/Desktop/kallisto_krishi"
+  setup:
+    - mkdir -p build && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+
+run:
+  verbose: true
+  ui: false
+  session: local

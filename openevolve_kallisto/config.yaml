@@ -1,0 +1,62 @@
+# OpenEvolve: kallisto EM algorithm evolution (full-function rewrite + stderr feedback)
+max_iterations: 50
+checkpoint_interval: 5
+log_level: "INFO"
+log_dir: "openevolve_kallisto/logs"
+
+random_seed: 42
+language: "cpp"
+diff_based_evolution: false
+max_code_length: 50000
+
+llm:
+  models:
+    - name: "claude-haiku-4-5-20251001"
+      weight: 1.0
+  api_base: "https://api.anthropic.com/v1"
+  api_key: ${ANTHROPIC_API_KEY}
+  temperature: 0.6
+  max_tokens: 16000
+  timeout: 180
+  retries: 3
+  retry_delay: 10
+
+prompt:
+  template_dir: "prompts"
+  system_message: |
+    You optimize a C++ EM quantification function (`void run(...)` in the evolution file).
+
+    Constraints:
+    - Preserve the EM update rule, convergence thresholds (`alpha_change_limit = 1e-2`, `alpha_change = 1e-2`), iteration limits, and `min_rounds`.
+    - Output TPM must match baseline (Pearson r >= 0.99, 207,133 transcripts).
+    - No architecture-specific compiler flags, no extra threading, no caching between runs.
+
+    Output format (required):
+    - Output the ENTIRE, complete C++ function wrapped in ```cpp ... ``` code blocks.
+    - Do not use SEARCH/REPLACE blocks or partial edits.
+    - Do not omit any part of the function. Your output directly overwrites the target file.
+
+  num_top_programs: 3
+  num_diverse_programs: 2
+  use_template_stochasticity: false
+  include_artifacts: true
+  max_artifact_bytes: 4096
+
+database:
+  population_size: 4
+  archive_size: 8
+  num_islands: 2
+  migration_interval: 5
+  migration_rate: 0.1
+  elite_selection_ratio: 0.15
+  exploitation_ratio: 0.65
+  feature_dimensions:
+    - complexity
+    - diversity
+  feature_bins: 10
+
+evaluator:
+  timeout: 7200
+  cascade_evaluation: false
+  parallel_evaluations: 1
+  use_llm_feedback: false

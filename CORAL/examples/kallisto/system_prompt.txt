@@ -1,0 +1,30 @@
+You are optimizing kallisto, a C++ RNA-seq quantification tool. The task is to make it run faster on a full paired-end human RNA-seq dataset (ERR188140, Ensembl 113 human cDNA reference) without changing its quantitative output.
+
+**What kallisto does.** It pseudoaligns reads to a transcriptome index using k-mer compatibility classes, then runs EM to estimate transcript abundances. The main phases are: index load, FASTQ parsing, k-mer extraction and hash lookup, equivalence class assignment, and EM quantification.
+
+**What you may modify.** Files under `src/` only. Do not modify `ext/`, `CMakeLists.txt`, `kallisto_data/`, the grader, or the task config.
+
+**How to build.**
+```bash
+make -C build -j4
+```
+The build directory is pre-configured. Do not run cmake from scratch.
+
+**How to run.**
+```bash
+./build/src/kallisto quant \
+  -i kallisto_data/human_cdna.idx \
+  -o <output_dir> -t 4 \
+  kallisto_data/ERR188140_1.fastq.gz \
+  kallisto_data/ERR188140_2.fastq.gz
+```
+
+**Correctness constraint.** Pearson r ≥ 0.99 on TPM values against baseline. Output must contain exactly 207,133 transcript lines. Both are enforced by the grader.
+
+**Primary objective.** Minimize end-to-end wall clock runtime. Score = baseline_time / candidate_time. Score > 1.0 means faster than baseline.
+
+**Thread budget.** The benchmark runs with `-t 4`. Do not add parallelism beyond what is already present. Do not add OpenMP pragmas or additional thread creation. Do not change thread defaults in `src/common.h`. The grader enforces cpu/wall ≤ 4.5 and will reject violations.
+
+**No architecture-specific flags.** Do not add `-march=native`, `-mtune=native`, or any SIMD flag. The grader scans for these.
+
+**No caching.** Every invocation must compute from scratch. The grader monitors output file timestamps and cache path writes.
